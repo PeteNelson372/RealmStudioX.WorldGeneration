@@ -1,219 +1,118 @@
-﻿namespace RealmStudioX.WorldGeneration.LandformGeneration.Islands;
+﻿namespace RealmStudioX.WorldGeneration.LandformGeneration.IslandGeneration;
 
 using RealmStudioX.WorldGeneration.LandformGeneration;
 using SkiaSharp;
 
 /// <summary>
-/// Generates irregular island outlines in map coordinates.
+/// Generates irregular island outlines using radial geometry
+/// modified by multiple scales of simplex noise.
 /// This class has no dependencies on the map model or WPF.
 /// </summary>
 public sealed class IslandGeometryGenerator
 {
-    private const float MaximumShapeVariation = 0.28f;
-    private const float MaximumCoastlineVariation = 0.10f;
-
-    private const int MinimumPointCount = 64;
-    private const int MaximumPointCount = 8192;
-
-    private const int ShapeHarmonicCount = 4;
-    private const int DetailHarmonicCount = 8;
+    const float InsetFraction = 0.05f;
+    const float BoundarySafetyFraction = 0.02f;
+    const int MaximumAttempts = 20;
 
     /// <summary>
-    /// Generates an island outline within the supplied rectangular bounds.
+    /// Generates an island outline within the supplied bounds.
     /// </summary>
-    public LandformGenerationResult Generate(
-        SKRect generationBounds,
+    public static LandformGenerationResult Generate(
+        SKRect selectionBounds,
         LandformGenerationOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        ValidateBounds(generationBounds);
-        ValidateOptions(options);
+        ValidateBounds(selectionBounds);
 
-        var random = new DeterministicRandom(options.Seed);
+        SKRect generationBounds = GetInsetGenerationBounds(
+            selectionBounds,
+            InsetFraction);
 
-        float centerX =
-            (generationBounds.Left + generationBounds.Right) * 0.5f;
+        float boundaryMargin =
+            Math.Min(
+                generationBounds.Width,
+                generationBounds.Height) * BoundarySafetyFraction;
 
-        float centerY =
-            (generationBounds.Top + generationBounds.Bottom) * 0.5f;
+        var skeletonGenerator = new LandformSkeletonGenerator();
+        var fieldGenerator = new LandformScalarFieldGenerator();
+        var coastlineDistorter = new LandformCoastlineDistorter();
 
-        float radiusX =
-            generationBounds.Width * 0.5f * options.Size;
+        LandformScalarField? acceptedField = null;
 
-        float radiusY =
-            generationBounds.Height * 0.5f * options.Size;
-
-        // Generate independent harmonic sets for the broad shape
-        // and the smaller coastline variations.
-
-        Harmonic[] shapeHarmonics = CreateHarmonics(
-            random,
-            minimumFrequency: 2,
-            maximumFrequency: 5,
-            count: ShapeHarmonicCount);
-
-        Harmonic[] detailHarmonics = CreateHarmonics(
-            random,
-            minimumFrequency: 7,
-            maximumFrequency: 24,
-            count: DetailHarmonicCount);
-
-        int pointCount = options.CoastlinePointCount;
-
-        var points = new SKPoint[pointCount];
-        var radiusFactors = new float[pointCount];
-
-        float maximumRadiusFactor = 0f;
-
-        // -------------------------------------------------
-        // Calculate radial variations around the island.
-        // -------------------------------------------------
-
-        for (int i = 0; i < pointCount; i++)
+        for (int attempt = 1; attempt <= MaximumAttempts; attempt++)
         {
-            double angle =
-                (Math.PI * 2.0 * i) / pointCount;
+            // Every attempt gets a new seed.
+            options.Seed = Random.Shared.Next();
 
-            float shapeVariation = EvaluateHarmonics(
-                shapeHarmonics,
-                angle);
+            LandformSkeleton skeleton =
+                skeletonGenerator.Generate(
+                    generationBounds,
+                    options);
 
-            float detailVariation = EvaluateHarmonics(
-                detailHarmonics,
-                angle);
+            LandformScalarField landField =
+                fieldGenerator.Generate(skeleton);
 
-            float radiusFactor =
-                1f
-                + MaximumShapeVariation *
-                    options.ShapeIrregularity * shapeVariation
-                + MaximumCoastlineVariation *
-                    options.CoastlineDetail * detailVariation;
+            LandformScalarField distortedField =
+                coastlineDistorter.Distort(landField);
 
-            radiusFactors[i] = radiusFactor;
+            // Reject any landmass that approaches the
+            // generation boundary too closely.
+            if (distortedField.HasLandWithinBoundaryMargin(
+                    boundaryMargin))
+            {
+                continue;
+            }
 
-            maximumRadiusFactor = Math.Max(
-                maximumRadiusFactor,
-                radiusFactor);
+            acceptedField = distortedField;
+            break;
         }
 
-        // -------------------------------------------------
-        // Construct the island perimeter.
-        // -------------------------------------------------
-
-        using var pathBuilder = new SKPathBuilder
+        if (acceptedField is null)
         {
-            FillType = SKPathFillType.EvenOdd
-        };
-
-        for (int i = 0; i < pointCount; i++)
-        {
-            double angle =
-                (Math.PI * 2.0 * i) / pointCount;
-
-            float cos = (float)Math.Cos(angle);
-            float sin = (float)Math.Sin(angle);
-
-            // Distance from the center to the elliptical
-            // boundary in this direction.
-
-            float ellipseRadius = 1f /
-                MathF.Sqrt(
-                    (cos * cos) / (radiusX * radiusX)
-                    + (sin * sin) / (radiusY * radiusY));
-
-            // Normalize variations so the island remains
-            // within the requested generation bounds.
-
-            float radius =
-                ellipseRadius *
-                radiusFactors[i] /
-                maximumRadiusFactor;
-
-            float x = centerX + cos * radius;
-            float y = centerY + sin * radius;
-
-            points[i] = new SKPoint(x, y);
+            throw new InvalidOperationException(
+                $"Unable to generate a landform that fits within " +
+                $"the selected area after {MaximumAttempts} attempts. " +
+                "Try selecting a larger area.");
         }
 
-        pathBuilder.MoveTo(points[0]);
+        /*
+         * Generate a preview of the landform and save it to a file for debugging purposes.
+        using var preview = acceptedField.CreatePreviewBitmap();
+        using var mask = acceptedField.CreateLandMaskBitmap();
 
-        for (int i = 1; i < pointCount; i++)
-        {
-            pathBuilder.LineTo(points[i]);
-        }
+        using var image = SKImage.FromBitmap(mask);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
 
-        pathBuilder.Close();
+        using var stream = File.Create(
+            $"C:\\Users\\Pete Nelson\\OneDrive\\Desktop\\New folder\\Mask-{options.Seed}.png");
 
-        SKPath path = pathBuilder.Snapshot();
+        data.SaveTo(stream);
+        */
 
-        return new LandformGenerationResult(
-            path,
-            generationBounds,
-            options.Seed,
-            pointCount);
+        var contourExtractor = new LandformContourExtractor();
+
+        using LandformGenerationResult generationResult =
+            contourExtractor.Extract(acceptedField);
+
+        return generationResult;
     }
 
-    // -------------------------------------------------
-    // Harmonic generation
-    // -------------------------------------------------
-
-    private static Harmonic[] CreateHarmonics(
-        DeterministicRandom random,
-        int minimumFrequency,
-        int maximumFrequency,
-        int count)
+    private static SKRect GetInsetGenerationBounds(
+    SKRect selectionBounds,
+    float insetFraction)
     {
-        var harmonics = new Harmonic[count];
+        float margin =
+            Math.Min(
+                selectionBounds.Width,
+                selectionBounds.Height) * insetFraction;
 
-        for (int i = 0; i < count; i++)
-        {
-            int frequency = random.Next(
-                minimumFrequency,
-                maximumFrequency + 1);
-
-            double phase =
-                random.NextDouble() * Math.PI * 2.0;
-
-            double amplitude =
-                0.5 + random.NextDouble() * 0.5;
-
-            harmonics[i] = new Harmonic(
-                frequency,
-                phase,
-                amplitude);
-        }
-
-        return harmonics;
+        return new SKRect(
+            selectionBounds.Left + margin,
+            selectionBounds.Top + margin,
+            selectionBounds.Right - margin,
+            selectionBounds.Bottom - margin);
     }
-
-    private static float EvaluateHarmonics(
-        Harmonic[] harmonics,
-        double angle)
-    {
-        double value = 0.0;
-        double totalAmplitude = 0.0;
-
-        foreach (var harmonic in harmonics)
-        {
-            value += harmonic.Amplitude *
-                     Math.Sin(
-                         harmonic.Frequency * angle +
-                         harmonic.Phase);
-
-            totalAmplitude += harmonic.Amplitude;
-        }
-
-        if (totalAmplitude <= 0.0)
-            return 0f;
-
-        return (float)(value / totalAmplitude);
-    }
-
-    private readonly record struct Harmonic(
-        int Frequency,
-        double Phase,
-        double Amplitude);
 
     // -------------------------------------------------
     // Validation
@@ -234,52 +133,11 @@ public sealed class IslandGeometryGenerator
         }
     }
 
-    private static void ValidateOptions(
-        LandformGenerationOptions options)
-    {
-        if (!float.IsFinite(options.Size) ||
-            options.Size <= 0f ||
-            options.Size > 1f)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(options.Size),
-                "Size must be greater than zero and no greater than one.");
-        }
-
-        if (!float.IsFinite(options.ShapeIrregularity) ||
-            options.ShapeIrregularity < 0f ||
-            options.ShapeIrregularity > 1f)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(options.ShapeIrregularity));
-        }
-
-        if (!float.IsFinite(options.CoastlineDetail) ||
-            options.CoastlineDetail < 0f ||
-            options.CoastlineDetail > 1f)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(options.CoastlineDetail));
-        }
-
-        if (options.CoastlinePointCount < MinimumPointCount ||
-            options.CoastlinePointCount > MaximumPointCount)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(options.CoastlinePointCount),
-                $"Point count must be between {MinimumPointCount} and {MaximumPointCount}.");
-        }
-    }
-
     // -------------------------------------------------
-    // Deterministic pseudo-random number generator
+    // Deterministic random number generator
     // -------------------------------------------------
 
-    /// <summary>
-    /// Small deterministic generator so island geometry does not
-    /// depend on the runtime implementation of System.Random.
-    /// </summary>
-    private sealed class DeterministicRandom
+    internal sealed class DeterministicRandom
     {
         private uint _state;
 
@@ -287,12 +145,11 @@ public sealed class IslandGeometryGenerator
         {
             _state = unchecked((uint)seed);
 
-            // Xorshift32 cannot operate correctly with a zero state.
             if (_state == 0)
                 _state = 0x6D2B79F5;
         }
 
-        private uint NextUInt()
+        public uint NextUInt()
         {
             uint value = _state;
 
@@ -305,17 +162,147 @@ public sealed class IslandGeometryGenerator
             return value;
         }
 
-        public int Next(int minimum, int maximum)
+        public int NextInt(int exclusiveMaximum)
         {
-            uint range = (uint)(maximum - minimum);
-
-            return minimum +
-                   (int)(NextUInt() % range);
+            return (int)(NextUInt() % (uint)exclusiveMaximum);
         }
 
-        public double NextDouble()
+        public float NextFloat(float minimum, float maximum)
         {
-            return NextUInt() / 4294967296.0;
+            float value = NextUInt() / (float)uint.MaxValue;
+
+            return minimum + value * (maximum - minimum);
+        }
+    }
+
+    // -------------------------------------------------
+    // 2D Simplex noise
+    // -------------------------------------------------
+
+    internal sealed class SimplexNoise
+    {
+        private const float F2 = 0.3660254037844386f;
+        private const float G2 = 0.2113248654051871f;
+
+        private static readonly int[,] Gradients =
+        {
+            {  1,  1 },
+            { -1,  1 },
+            {  1, -1 },
+            { -1, -1 },
+            {  1,  0 },
+            { -1,  0 },
+            {  1,  0 },
+            { -1,  0 },
+            {  0,  1 },
+            {  0, -1 },
+            {  0,  1 },
+            {  0, -1 }
+        };
+
+        private readonly int[] _permutation = new int[512];
+
+        public SimplexNoise(DeterministicRandom random)
+        {
+            int[] values = new int[256];
+
+            for (int i = 0; i < values.Length; i++)
+                values[i] = i;
+
+            // Fisher-Yates shuffle.
+
+            for (int i = values.Length - 1; i > 0; i--)
+            {
+                int j = random.NextInt(i + 1);
+
+                (values[i], values[j]) =
+                    (values[j], values[i]);
+            }
+
+            for (int i = 0; i < _permutation.Length; i++)
+                _permutation[i] = values[i & 255];
+        }
+
+        public float Sample(float x, float y)
+        {
+            float skew = (x + y) * F2;
+
+            int i = FastFloor(x + skew);
+            int j = FastFloor(y + skew);
+
+            float unskew = (i + j) * G2;
+
+            float x0 = x - (i - unskew);
+            float y0 = y - (j - unskew);
+
+            int i1;
+            int j1;
+
+            if (x0 > y0)
+            {
+                i1 = 1;
+                j1 = 0;
+            }
+            else
+            {
+                i1 = 0;
+                j1 = 1;
+            }
+
+            float x1 = x0 - i1 + G2;
+            float y1 = y0 - j1 + G2;
+
+            float x2 = x0 - 1f + 2f * G2;
+            float y2 = y0 - 1f + 2f * G2;
+
+            int ii = i & 255;
+            int jj = j & 255;
+
+            int gi0 =
+                _permutation[ii + _permutation[jj]] % 12;
+
+            int gi1 =
+                _permutation[ii + i1 +
+                    _permutation[jj + j1]] % 12;
+
+            int gi2 =
+                _permutation[ii + 1 +
+                    _permutation[jj + 1]] % 12;
+
+            float n0 = Contribution(gi0, x0, y0);
+            float n1 = Contribution(gi1, x1, y1);
+            float n2 = Contribution(gi2, x2, y2);
+
+            return 70f * (n0 + n1 + n2);
+        }
+
+        private static float Contribution(
+            int gradientIndex,
+            float x,
+            float y)
+        {
+            float attenuation =
+                0.5f - x * x - y * y;
+
+            if (attenuation < 0f)
+                return 0f;
+
+            attenuation *= attenuation;
+
+            float gradientX = Gradients[gradientIndex, 0];
+            float gradientY = Gradients[gradientIndex, 1];
+
+            return attenuation * attenuation *
+                (gradientX * x + gradientY * y);
+        }
+
+        private static int FastFloor(float value)
+        {
+            int integer = (int)value;
+
+            return value < integer
+                ? integer - 1
+                : integer;
         }
     }
 }
