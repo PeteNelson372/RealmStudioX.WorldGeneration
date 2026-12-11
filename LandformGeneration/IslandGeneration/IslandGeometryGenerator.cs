@@ -40,15 +40,22 @@ public sealed class IslandGeometryGenerator
 
         LandformScalarField? acceptedField = null;
 
-        for (int attempt = 1; attempt <= MaximumAttempts; attempt++)
+        int baseSeed = options.Seed ?? Random.Shared.Next();
+
+        for (int attempt = 0; attempt < MaximumAttempts; attempt++)
         {
-            // Every attempt gets a new seed.
-            options.Seed = Random.Shared.Next();
+            int attemptSeed = unchecked(
+                baseSeed + attempt * (int)0x9E3779B9);
+
+            var attemptOptions = new LandformGenerationOptions
+            {
+                Seed = attemptSeed
+            };
 
             LandformSkeleton skeleton =
                 skeletonGenerator.Generate(
                     generationBounds,
-                    options);
+                    attemptOptions);
 
             LandformScalarField landField =
                 fieldGenerator.Generate(skeleton);
@@ -56,8 +63,6 @@ public sealed class IslandGeometryGenerator
             LandformScalarField distortedField =
                 coastlineDistorter.Distort(landField);
 
-            // Reject any landmass that approaches the
-            // generation boundary too closely.
             if (distortedField.HasLandWithinBoundaryMargin(
                     boundaryMargin))
             {
@@ -92,10 +97,33 @@ public sealed class IslandGeometryGenerator
 
         var contourExtractor = new LandformContourExtractor();
 
-        using LandformGenerationResult generationResult =
+        LandformGenerationResult generationResult =
             contourExtractor.Extract(acceptedField);
 
         return generationResult;
+    }
+
+    public static LandformGenerationResult Generate(
+        LandformGenerationArea area,
+        LandformGenerationOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        using LandformGenerationResult localResult =
+            Generate(
+                area.LocalBounds,
+                options);
+
+        SKPath transformedGeometry =
+            LandformGenerationGeometry.TransformToMapCoordinates(
+                localResult.Geometry,
+                area);
+
+        return new LandformGenerationResult(
+            transformedGeometry,
+            transformedGeometry.Bounds,
+            localResult.Seed,
+            localResult.PointCount);
     }
 
     private static SKRect GetInsetGenerationBounds(

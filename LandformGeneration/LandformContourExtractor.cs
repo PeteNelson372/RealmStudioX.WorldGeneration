@@ -32,7 +32,8 @@ public sealed class LandformContourExtractor
     /// Extracts coastline geometry from the supplied height field.
     /// The returned result owns its SKPath and must be disposed.
     /// </summary>
-    public LandformGenerationResult Extract(LandformScalarField heightField)
+    public LandformGenerationResult Extract(
+        LandformScalarField heightField)
     {
         ArgumentNullException.ThrowIfNull(heightField);
 
@@ -44,21 +45,19 @@ public sealed class LandformContourExtractor
                 "The height field contains no coastline contours.");
         }
 
-        List<Contour> contours = StitchContours(segments);
-
-        // An open contour indicates that land reaches the edge
-        // of the height field. Do not silently discard it.
-        int openContourCount = CountOpenContours(segments);
-
-        if (openContourCount > 0)
+        // Reject malformed contour topology before attempting to stitch.
+        if (HasInvalidContourTopology(segments))
         {
-            //throw new InvalidOperationException(
-            //    "One or more coastline contours are open. " +
-            //    "The generated landmass may extend beyond the " +
-            //    "generation bounds.");
+            throw new InvalidOperationException(
+                "The generated coastline contains open or branching " +
+                "contours. The generation attempt was rejected.");
         }
 
-        contours = [.. contours.Where(c => c.Area >= MinimumContourArea)];
+        List<Contour> contours = StitchContours(segments);
+
+        contours = [
+            .. contours.Where(c => c.Area >= MinimumContourArea)
+        ];
 
         if (contours.Count == 0)
         {
@@ -340,6 +339,13 @@ public sealed class LandformContourExtractor
             contours.Add(contour);
         }
 
+        if (used.Any(value => !value))
+        {
+            throw new InvalidOperationException(
+                "Not all coastline segments were incorporated into " +
+                "closed contours.");
+        }
+
         return contours;
     }
 
@@ -368,12 +374,9 @@ public sealed class LandformContourExtractor
     // Open contour detection
     // ---------------------------------------------------------
 
-    private static int CountOpenContours(List<Segment> segments)
+    private static bool HasInvalidContourTopology(
+        List<Segment> segments)
     {
-        // Every segment belonging to a closed contour has been
-        // consumed by the stitching process. Reconstruct the
-        // endpoint degrees to identify unmatched boundaries.
-
         var degree = new Dictionary<PointKey, int>();
 
         foreach (Segment segment in segments)
@@ -385,11 +388,9 @@ public sealed class LandformContourExtractor
             degree[b] = degree.GetValueOrDefault(b) + 1;
         }
 
-        // In a valid closed contour graph, every vertex has
-        // degree two. Degree-one vertices indicate open ends.
-        int openEndpoints = degree.Values.Count(d => d == 1);
-
-        return (openEndpoints + 1) / 2;
+        // Every vertex in a valid collection of closed contours
+        // must have exactly two incident segments.
+        return degree.Values.Any(value => value != 2);
     }
 
     // ---------------------------------------------------------

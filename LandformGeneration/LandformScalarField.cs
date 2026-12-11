@@ -12,6 +12,14 @@ public sealed class LandformScalarField
 {
     private readonly float[,] _values;
 
+    /// <summary>
+    /// Bounds of the actual generated geometry, including branch widths.
+    /// </summary>
+    public SKRect GeometryBounds { get; }
+
+    /// <summary>
+    /// Bounds of the complete scalar field, including surrounding water.
+    /// </summary>
     public SKRect GenerationBounds { get; }
 
     public int Seed { get; }
@@ -24,12 +32,14 @@ public sealed class LandformScalarField
 
     internal LandformScalarField(
         float[,] values,
+        SKRect geometryBounds,
         SKRect generationBounds,
         int seed)
     {
         ArgumentNullException.ThrowIfNull(values);
 
         _values = values;
+        GeometryBounds = geometryBounds;
         GenerationBounds = generationBounds;
         Seed = seed;
     }
@@ -42,11 +52,6 @@ public sealed class LandformScalarField
         return _values[y, x];
     }
 
-    /// <summary>
-    /// Creates a grayscale preview of the scalar field.
-    /// Black represents water, white represents land,
-    /// and intermediate values show distance from sea level.
-    /// </summary>
     public SKBitmap CreatePreviewBitmap()
     {
         var bitmap = new SKBitmap(
@@ -60,8 +65,8 @@ public sealed class LandformScalarField
 
         float displayRange =
             Math.Min(
-                GenerationBounds.Width,
-                GenerationBounds.Height) * 0.20f;
+                GeometryBounds.Width,
+                GeometryBounds.Height) * 0.20f;
 
         for (int y = 0; y < Height; y++)
         {
@@ -82,10 +87,6 @@ public sealed class LandformScalarField
         return bitmap;
     }
 
-    /// <summary>
-    /// Creates a binary black-and-white preview using sea level
-    /// as the land/water threshold.
-    /// </summary>
     public SKBitmap CreateLandMaskBitmap()
     {
         var bitmap = new SKBitmap(
