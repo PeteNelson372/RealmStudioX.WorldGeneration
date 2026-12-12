@@ -38,14 +38,17 @@ public sealed class IslandGeometryGenerator
         var fieldGenerator = new LandformScalarFieldGenerator();
         var coastlineDistorter = new LandformCoastlineDistorter();
 
-        LandformScalarField? acceptedField = null;
-
         int baseSeed = options.Seed ?? Random.Shared.Next();
+        var contourExtractor = new LandformContourExtractor();
+        LandformContourExtractionException? lastContourFailure = null;
+        int lastAttemptSeed = baseSeed;
 
         for (int attempt = 0; attempt < MaximumAttempts; attempt++)
         {
             int attemptSeed = unchecked(
                 baseSeed + attempt * (int)0x9E3779B9);
+
+            lastAttemptSeed = attemptSeed;
 
             var attemptOptions = new LandformGenerationOptions
             {
@@ -69,38 +72,28 @@ public sealed class IslandGeometryGenerator
                 continue;
             }
 
-            acceptedField = distortedField;
-            break;
+            // A field that fits the selection can still produce a
+            // degenerate marching-squares contour. Treat that as a
+            // rejected generation attempt and try the next seed.
+            try
+            {
+                return contourExtractor.Extract(distortedField);
+            }
+            catch (LandformContourExtractionException exception)
+            {
+                lastContourFailure = exception;
+            }
         }
 
-        if (acceptedField is null)
-        {
-            throw new InvalidOperationException(
-                $"Unable to generate a landform that fits within " +
-                $"the selected area after {MaximumAttempts} attempts. " +
-                "Try selecting a larger area.");
-        }
+        string reason = lastContourFailure is null
+            ? "No generated candidate fit within the selected area."
+            : $"The coastline could not be extracted: {lastContourFailure.Message}";
 
-        /*
-         * Generate a preview of the landform and save it to a file for debugging purposes.
-        using var preview = acceptedField.CreatePreviewBitmap();
-        using var mask = acceptedField.CreateLandMaskBitmap();
-
-        using var image = SKImage.FromBitmap(mask);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-
-        using var stream = File.Create(
-            $"C:\\Users\\Pete Nelson\\OneDrive\\Desktop\\New folder\\Mask-{options.Seed}.png");
-
-        data.SaveTo(stream);
-        */
-
-        var contourExtractor = new LandformContourExtractor();
-
-        LandformGenerationResult generationResult =
-            contourExtractor.Extract(acceptedField);
-
-        return generationResult;
+        throw new InvalidOperationException(
+            $"Unable to generate a valid island within the selected area " +
+            $"after {MaximumAttempts} attempts. Last attempt seed: " +
+            $"{lastAttemptSeed}. {reason} Try selecting a larger area.",
+            lastContourFailure);
     }
 
     public static LandformGenerationResult Generate(

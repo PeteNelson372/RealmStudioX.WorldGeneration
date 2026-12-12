@@ -5,6 +5,18 @@ using RealmStudioX.WorldGeneration.LandformGeneration;
 using SkiaSharp;
 
 /// <summary>
+/// Indicates that a generated scalar field did not produce a valid set
+/// of closed coastline contours. Callers may reject the candidate and retry.
+/// </summary>
+internal sealed class LandformContourExtractionException : InvalidOperationException
+{
+    public LandformContourExtractionException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>
 /// Extracts closed coastline contours from a landform height field
 /// using the marching squares algorithm.
 /// </summary>
@@ -14,7 +26,7 @@ public sealed class LandformContourExtractor
     private const float MinimumContourArea = 8f;
 
     // Quantization used to match adjacent contour segments.
-    private const float PointPrecision = 10000f;
+    private const float PointPrecision = 1000000f;
 
     private readonly record struct PointKey(int X, int Y);
 
@@ -41,16 +53,16 @@ public sealed class LandformContourExtractor
 
         if (segments.Count == 0)
         {
-            throw new InvalidOperationException(
+            throw new LandformContourExtractionException(
                 "The height field contains no coastline contours.");
         }
 
         // Reject malformed contour topology before attempting to stitch.
         if (HasInvalidContourTopology(segments))
         {
-            throw new InvalidOperationException(
+            throw new LandformContourExtractionException(
                 "The generated coastline contains open or branching " +
-                "contours. The generation attempt was rejected.");
+                "contours.");
         }
 
         List<Contour> contours = StitchContours(segments);
@@ -61,7 +73,7 @@ public sealed class LandformContourExtractor
 
         if (contours.Count == 0)
         {
-            throw new InvalidOperationException(
+            throw new LandformContourExtractionException(
                 "No coastline contours remained after filtering.");
         }
 
@@ -85,17 +97,25 @@ public sealed class LandformContourExtractor
     {
         var segments = new List<Segment>();
 
+        // A contour passing exactly through a grid vertex is ambiguous:
+        // adjacent cells can otherwise classify/interpolate that shared
+        // vertex inconsistently and create degree-one or degree-three nodes.
+        // Apply one deterministic symbolic perturbation to every exact-zero
+        // sample. The same grid vertex therefore has the same sign in all
+        // cells that reference it, while the perturbation is negligible
+        // relative to the field's value range.
+        float zeroBias = CalculateZeroBias(field);
+
         for (int y = 0; y < field.Height - 1; y++)
         {
             for (int x = 0; x < field.Width - 1; x++)
             {
-                float topLeft = field.GetValue(x, y);
-                float topRight = field.GetValue(x + 1, y);
-                float bottomRight = field.GetValue(x + 1, y + 1);
-                float bottomLeft = field.GetValue(x, y + 1);
+                float topLeft = GetEffectiveValue(field, x, y, zeroBias);
+                float topRight = GetEffectiveValue(field, x + 1, y, zeroBias);
+                float bottomRight = GetEffectiveValue(field, x + 1, y + 1, zeroBias);
+                float bottomLeft = GetEffectiveValue(field, x, y + 1, zeroBias);
 
                 // Edge numbering:
-                //
                 //       0
                 //   TL ----- TR
                 //   |         |
@@ -119,49 +139,103 @@ public sealed class LandformContourExtractor
                     continue;
 
                 SKPoint top = Interpolate(
-                    x, y,
-                    x + 1, y,
-                    topLeft, topRight);
+                    x, y, x + 1, y, topLeft, topRight);
 
                 SKPoint right = Interpolate(
-                    x + 1, y,
-                    x + 1, y + 1,
-                    topRight, bottomRight);
+                    x + 1, y, x + 1, y + 1, topRight, bottomRight);
 
                 SKPoint bottom = Interpolate(
-                    x, y + 1,
-                    x + 1, y + 1,
-                    bottomLeft, bottomRight);
+                    x, y + 1, x + 1, y + 1, bottomLeft, bottomRight);
 
                 SKPoint left = Interpolate(
-                    x, y,
-                    x, y + 1,
-                    topLeft, bottomLeft);
+                    x, y, x, y + 1, topLeft, bottomLeft);
+
+                bool connectLandRegions = false;
+
+                if (caseIndex is 5 or 10)
+                {
+                    // Asymptotic decider for the bilinear interpolant.
+                    // Q determines which diagonal sign regions connect.
+                    float determinant =
+                        topLeft * bottomRight - topRight * bottomLeft;
+
+                    if (caseIndex == 5)
+                    {
+                        connectLandRegions = determinant > 0f ||
+                            (determinant == 0f &&
+                             (topLeft + topRight + bottomRight + bottomLeft) >= 0f);
+                    }
+                    else
+                    {
+                        connectLandRegions = determinant < 0f ||
+                            (determinant == 0f &&
+                             (topLeft + topRight + bottomRight + bottomLeft) >= 0f);
+                    }
+                }
 
                 AddCellSegments(
                     segments,
                     caseIndex,
-                    (topLeft + topRight + bottomRight + bottomLeft) * 0.25f,
                     top,
                     right,
                     bottom,
                     left,
-                    tl);
+                    tl,
+                    connectLandRegions);
             }
         }
 
         return segments;
     }
 
+    private static float CalculateZeroBias(LandformScalarField field)
+    {
+        float maximumMagnitude = 0f;
+
+        for (int y = 0; y < field.Height; y++)
+        {
+            for (int x = 0; x < field.Width; x++)
+            {
+                float value = field.GetValue(x, y);
+
+                if (!float.IsFinite(value))
+                {
+                    throw new LandformContourExtractionException(
+                        $"The scalar field contains a non-finite value at ({x}, {y}).");
+                }
+
+                maximumMagnitude = Math.Max(maximumMagnitude, MathF.Abs(value));
+            }
+        }
+
+        return Math.Max(maximumMagnitude * 1e-5f, 1e-6f);
+    }
+
+    private static float GetEffectiveValue(
+        LandformScalarField field,
+        int x,
+        int y,
+        float zeroBias)
+    {
+        float value = field.GetValue(x, y);
+
+        if (value != LandformScalarField.SeaLevel)
+            return value;
+
+        // A checkerboard symbolic perturbation is deterministic and avoids
+        // biasing every exact-zero sample toward either land or water.
+        return ((x + y) & 1) == 0 ? zeroBias : -zeroBias;
+    }
+
     private static void AddCellSegments(
         List<Segment> segments,
         int caseIndex,
-        float centerValue,
         SKPoint top,
         SKPoint right,
         SKPoint bottom,
         SKPoint left,
-        bool topLeftIsLand)
+        bool topLeftIsLand,
+        bool connectLandRegions)
     {
         switch (caseIndex)
         {
@@ -195,27 +269,21 @@ public sealed class LandformContourExtractor
                 Add(segments, left, bottom);
                 break;
 
-            // Ambiguous saddle cases. Use the center sample
-            // to decide how the diagonal regions connect.
+            // In saddle cases, connect the regions selected by the
+            // asymptotic decider and isolate the opposite-sign corners.
             case 5:
             case 10:
+                if (connectLandRegions == topLeftIsLand)
                 {
-                    bool centerIsLand =
-                        centerValue >= LandformScalarField.SeaLevel;
-
-                    if (centerIsLand == topLeftIsLand)
-                    {
-                        Add(segments, top, right);
-                        Add(segments, bottom, left);
-                    }
-                    else
-                    {
-                        Add(segments, top, left);
-                        Add(segments, right, bottom);
-                    }
-
-                    break;
+                    Add(segments, top, right);
+                    Add(segments, bottom, left);
                 }
+                else
+                {
+                    Add(segments, top, left);
+                    Add(segments, right, bottom);
+                }
+                break;
         }
     }
 
@@ -341,7 +409,7 @@ public sealed class LandformContourExtractor
 
         if (used.Any(value => !value))
         {
-            throw new InvalidOperationException(
+            throw new LandformContourExtractionException(
                 "Not all coastline segments were incorporated into " +
                 "closed contours.");
         }

@@ -281,42 +281,8 @@ public static class ContinentGeometryGenerator
             LandformScalarField landField =
                 fieldGenerator.Generate(skeleton);
 
-            // Diagnostic: scalar field before coastline distortion.
-            //if (attempt == 1)
-            //{
-            //    SaveMask(
-            //        landField,
-            //        $"ContinentMask-Before-{landField.Seed}.png");
-            //}
-
             LandformScalarField distortedField =
                 coastlineDistorter.Distort(landField);
-
-            using SKBitmap changes =
-                LandformCoastlineDistorter.CreateChangeMask(
-                    landField,
-                    distortedField);
-
-            using SKImage image = SKImage.FromBitmap(changes);
-            using SKData data = image.Encode(
-                SKEncodedImageFormat.Png,
-                100);
-
-            using FileStream stream = File.Create(
-                Path.Combine(
-                    Environment.GetFolderPath(
-                        Environment.SpecialFolder.Desktop),
-                    $"ContinentChanges-{distortedField.Seed}.png"));
-
-            data.SaveTo(stream);
-
-            // TEMPORARY DIAGNOSTIC OUTPUT
-            //if (attempt == 1)
-            //{
-            //    SaveMask(
-            //        distortedField,
-            //        $"ContinentMask-{distortedField.Seed}.png");
-            //}
 
             LandformGenerationResult extracted;
 

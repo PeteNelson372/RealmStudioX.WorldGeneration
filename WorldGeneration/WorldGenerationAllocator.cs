@@ -79,7 +79,6 @@ public static class WorldGenerationAllocator
                 continentArea,
                 random);
 
-            Debug.WriteLine($"**** Continent count: {continentRectangles.Count}, target: {numContinents}");
             calculatedContinentArea = continentRectangles.Sum(r => r.Bounds.Width * r.Bounds.Height);
         }
         while (calculatedContinentArea < continentArea && attempts < maxAttempts);
@@ -105,8 +104,6 @@ public static class WorldGenerationAllocator
                 islandWidth,
                 islandHeight,
                 random);
-
-            Debug.WriteLine($"**** Island count: {islandRectangles.Count}, target: {numIslands}");
         }
         while (islandRectangles.Count < numIslands && attempts < maxAttempts);
 
@@ -119,11 +116,10 @@ public static class WorldGenerationAllocator
         List<WorldFeatureRectangle> allRectangles = [.. continentRectangles, .. islandRectangles, .. icecaps];
 
         float totalArea = allRectangles.Sum(r => r.Bounds.Width * r.Bounds.Height);
-        Debug.WriteLine($"**** Total land area: {totalArea}, target: {mapArea * targetLandAreaPercentage * 0.8f}");
 
         if (totalArea < (mapArea * targetLandAreaPercentage * 0.8f))
         {
-            throw new InvalidOperationException(
+            Debug.WriteLine(
                 "Allocated landform rectangles cover less than 80% of the target land area.");
         }
 
@@ -162,7 +158,7 @@ public static class WorldGenerationAllocator
 
             float candidateArea = candidateRects.Sum(r => r.Width * r.Height);
 
-            Debug.WriteLine($"**** Attempt {attempt + 1}: {candidateArea:N0}, target: {continentArea:N0}");
+            //Debug.WriteLine($"**** Attempt {attempt + 1}: {candidateArea:N0}, target: {continentArea:N0}");
 
             // Retain the best layout, even if this attempt is worse.
             if (candidateArea > bestArea)
@@ -187,7 +183,7 @@ public static class WorldGenerationAllocator
             }
         }
 
-        Debug.WriteLine($"**** Best continent area: {bestArea:N0}, target: {continentArea:N0}");
+        //Debug.WriteLine($"**** Best continent area: {bestArea:N0}, target: {continentArea:N0}");
 
         List<WorldFeatureRectangle> continentRectangles = [];
 

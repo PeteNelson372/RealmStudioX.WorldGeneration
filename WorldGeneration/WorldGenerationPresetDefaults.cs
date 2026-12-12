@@ -46,35 +46,35 @@ public static class WorldGenerationPresetDefaults
         return preset switch
         {
             WorldGenerationPreset.Temperate => new(
-                60.0f, 15.0f,
+                55.0f, 15.0f,
                 true, true,
                 LandformDensity.Moderate,
                 LandformDensity.Moderate,
                 true, true),
 
             WorldGenerationPreset.Tropical => new(
-                60.0f, 27.0f,
+                55.0f, 27.0f,
                 false, false,
                 LandformDensity.Moderate,
                 LandformDensity.Dense,
                 true, true),
 
             WorldGenerationPreset.Desert => new(
-                20.0f, 30.0f,
+                25.0f, 30.0f,
                 false, false,
                 LandformDensity.Moderate,
                 LandformDensity.Sparse,
                 false, false),
 
             WorldGenerationPreset.Arctic => new(
-                60.0f, -15.0f,
+                55.0f, -15.0f,
                 true, true,
                 LandformDensity.Moderate,
                 LandformDensity.Sparse,
                 false, false),
 
             WorldGenerationPreset.LandWorld => new(
-                25.0f, 15.0f,
+                40.0f, 15.0f,
                 true, true,
                 LandformDensity.Sparse,
                 LandformDensity.Sparse,

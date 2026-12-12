@@ -125,37 +125,6 @@ public static class WorldGenerator
             float targetLandArea =
                 mapArea * (1f - settings.OceanCoverage / 100f);
 
-            Debug.WriteLine(
-                $"World generation completed. Seed: {seed}");
-
-            Debug.WriteLine(
-                $"Planned features: {featureRectangles.Count}");
-
-            Debug.WriteLine(
-                $"  Continents: {featureRectangles.Count(f => f.Type == WorldFeatureType.Continent)}");
-
-            Debug.WriteLine(
-                $"  Islands: {featureRectangles.Count(f => f.Type == WorldFeatureType.Island)}");
-
-            Debug.WriteLine(
-                $"  Archipelagos: {featureRectangles.Count(f => f.Type == WorldFeatureType.Archipelago)}");
-
-            Debug.WriteLine(
-                $"  Atolls: {featureRectangles.Count(f => f.Type == WorldFeatureType.Atoll)}");
-
-            Debug.WriteLine(
-                $"  Icecaps: {featureRectangles.Count(f => f.Type is WorldFeatureType.NorthernIcecap or WorldFeatureType.SouthernIcecap)}");
-
-            Debug.WriteLine(
-                $"Generated landforms: {landforms.Count}");
-
-            Debug.WriteLine(
-                $"Target land coverage: " +
-                $"{targetLandArea / mapArea:P1}");
-
-            Debug.WriteLine(
-                $"Actual land coverage: {actualLandCoverage:P1}");
-
             return new WorldGenerationResult(
                 landforms,
                 featureRectangles,

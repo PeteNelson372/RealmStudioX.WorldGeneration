@@ -10,6 +10,7 @@ public sealed class WorldGenerationSettings
 
     // Physical characteristics
 
+
     /// <summary>
     /// Percentage of the world surface covered by ocean (0–100).
     /// </summary>
