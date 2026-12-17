@@ -1,8 +1,11 @@
 ﻿
 namespace RealmStudioX.WorldGeneration.LandformGeneration.ContinentGeneration;
 
+using RealmStudioShapeRenderingLib;
 using RealmStudioX.WorldGeneration.LandformGeneration.IslandGeneration;
+using RealmStudioX.WorldGeneration.WorldGeneration;
 using SkiaSharp;
+using System.Threading;
 
 /// <summary>
 /// Generates a continent and its surrounding coastal islands.
@@ -21,24 +24,57 @@ public static class ContinentGeometryGenerator
 
     private static readonly SKRect ContinentReferenceBounds = new(0f, 0f, 1000f, 1000f);
 
+    /// <summary>
+    /// Generates a continent and its surrounding coastal islands.
+    /// Preserves the original API for existing callers.
+    /// </summary>
     public static LandformGroupGenerationResult Generate(
         SKRect selectionBounds,
         LandformGenerationOptions options)
     {
+        return Generate(
+            selectionBounds,
+            options,
+            progressReporter: null,
+            cancellationToken: CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Generates a continent and its surrounding coastal islands,
+    /// reporting progress and observing cancellation between
+    /// the individual generation operations.
+    /// </summary>
+    public static LandformGroupGenerationResult Generate(
+        SKRect selectionBounds,
+        LandformGenerationOptions options,
+        WorldGenerationProgressReporter? progressReporter,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateBounds(selectionBounds);
 
         int seed = options.Seed ?? Random.Shared.Next();
         var random = new Random(seed);
 
+        progressReporter?.Report(
+            WorldGenerationPhase.LandformGeneration,
+            "Preparing continent generation...",
+            0,
+            1);
+
         // Generate independently of the allocation dimensions,
         // preserving the allocation's aspect ratio.
         SKRect generationBounds = CreateGenerationBounds(selectionBounds);
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         LandformGenerationResult mainland = GenerateMainland(
             generationBounds,
             selectionBounds,
-            random);
+            random,
+            progressReporter,
+            cancellationToken);
 
         var results = new List<LandformGenerationResult>
         {
@@ -47,19 +83,48 @@ public static class ContinentGeometryGenerator
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             int islandCount = random.Next(
                 MinimumCoastalIslandCount,
                 MaximumCoastalIslandCount + 1);
+
+            progressReporter?.Report(
+                WorldGenerationPhase.LandformGeneration,
+                $"Generating {islandCount} coastal island(s)...",
+                0,
+                Math.Max(1, islandCount));
 
             GenerateCoastalIslands(
                 mainland,
                 selectionBounds,
                 islandCount,
                 random,
-                results);
+                results,
+                progressReporter,
+                cancellationToken);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            progressReporter?.Report(
+                WorldGenerationPhase.LandformGeneration,
+                "Validating coastal islands...",
+                0,
+                1);
 
             // Remove coastal islands that overlap the mainland.
-            RemoveIntersectingCoastalIslands(results, mainland);
+            RemoveIntersectingCoastalIslands(
+                results,
+                mainland,
+                cancellationToken);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            progressReporter?.Report(
+                WorldGenerationPhase.LandformGeneration,
+                "Continent generation completed.",
+                1,
+                1);
 
             return new LandformGroupGenerationResult(
                 results,
@@ -80,16 +145,20 @@ public static class ContinentGeometryGenerator
 
     private static void RemoveIntersectingCoastalIslands(
         List<LandformGenerationResult> results,
-        LandformGenerationResult mainland)
+        LandformGenerationResult mainland,
+        CancellationToken cancellationToken)
     {
         // Index zero is the mainland. Only validate coastal islands.
         for (int i = results.Count - 1; i >= 1; i--)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             LandformGenerationResult island = results[i];
 
             if (!GeometriesIntersectRasterized(
                     island.Geometry,
-                    mainland.Geometry))
+                    mainland.Geometry,
+                    cancellationToken))
             {
                 continue;
             }
@@ -105,7 +174,8 @@ public static class ContinentGeometryGenerator
     /// </summary>
     private static bool GeometriesIntersectRasterized(
         SKPath first,
-        SKPath second)
+        SKPath second,
+        CancellationToken cancellationToken)
     {
         SKRect firstBounds = first.Bounds;
         SKRect secondBounds = second.Bounds;
@@ -163,12 +233,16 @@ public static class ContinentGeometryGenerator
             IsAntialias = true
         };
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         RasterizePath(
             first,
             firstMask,
             left,
             top,
             paint);
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         RasterizePath(
             second,
@@ -177,9 +251,13 @@ public static class ContinentGeometryGenerator
             top,
             paint);
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Any pixel covered by both paths represents an overlap.
         for (int y = 0; y < height; y++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             for (int x = 0; x < width; x++)
             {
                 if (firstMask.GetPixel(x, y).Alpha > 0 &&
@@ -255,7 +333,9 @@ public static class ContinentGeometryGenerator
     private static LandformGenerationResult GenerateMainland(
         SKRect generationBounds,
         SKRect targetBounds,
-        Random random)
+        Random random,
+        WorldGenerationProgressReporter? progressReporter,
+        CancellationToken cancellationToken)
     {
         var skeletonGenerator = new ContinentSkeletonGenerator();
         var fieldGenerator = new LandformScalarFieldGenerator();
@@ -268,6 +348,14 @@ public static class ContinentGeometryGenerator
 
         for (int attempt = 1; attempt <= MaximumAttempts; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            progressReporter?.Report(
+                WorldGenerationPhase.LandformGeneration,
+                $"Generating continent mainland (attempt {attempt} of {MaximumAttempts})...",
+                attempt - 1,
+                MaximumAttempts);
+
             var attemptOptions = new LandformGenerationOptions
             {
                 Seed = random.Next()
@@ -278,11 +366,35 @@ public static class ContinentGeometryGenerator
                     ContinentReferenceBounds,
                     attemptOptions);
 
+            cancellationToken.ThrowIfCancellationRequested();
+
+            progressReporter?.Report(
+                WorldGenerationPhase.LandformGeneration,
+                $"Building continent scalar field (attempt {attempt} of {MaximumAttempts})...",
+                attempt - 1,
+                MaximumAttempts);
+
             LandformScalarField landField =
                 fieldGenerator.Generate(skeleton);
 
+            cancellationToken.ThrowIfCancellationRequested();
+
+            progressReporter?.Report(
+                WorldGenerationPhase.LandformGeneration,
+                $"Distorting continent coastline (attempt {attempt} of {MaximumAttempts})...",
+                attempt - 1,
+                MaximumAttempts);
+
             LandformScalarField distortedField =
                 coastlineDistorter.Distort(landField);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            progressReporter?.Report(
+                WorldGenerationPhase.LandformGeneration,
+                $"Extracting continent coastline (attempt {attempt} of {MaximumAttempts})...",
+                attempt - 1,
+                MaximumAttempts);
 
             LandformGenerationResult extracted;
 
@@ -292,8 +404,11 @@ public static class ContinentGeometryGenerator
             }
             catch (InvalidOperationException)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 continue;
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             using (extracted)
             {
@@ -308,6 +423,8 @@ public static class ContinentGeometryGenerator
                 {
                     continue;
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 SKPath fittedGeometry = FitGeometryToBounds(
                     extracted.Geometry,
@@ -417,7 +534,9 @@ public static class ContinentGeometryGenerator
         SKRect allocationBounds,
         int islandCount,
         Random random,
-        List<LandformGenerationResult> results)
+        List<LandformGenerationResult> results,
+        WorldGenerationProgressReporter? progressReporter,
+        CancellationToken cancellationToken)
     {
         if (islandCount == 0)
             return;
@@ -436,6 +555,14 @@ public static class ContinentGeometryGenerator
 
         for (int i = 0; i < islandCount; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            progressReporter?.Report(
+                WorldGenerationPhase.LandformGeneration,
+                $"Generating coastal island {i + 1} of {islandCount}...",
+                i,
+                islandCount);
+
             // Randomize the position around the mainland.
             float angle = random.NextSingle() * MathF.Tau;
 
@@ -506,6 +633,7 @@ public static class ContinentGeometryGenerator
                         islandOptions);
 
                 results.Add(island);
+                cancellationToken.ThrowIfCancellationRequested();
             }
             catch (InvalidOperationException)
             {

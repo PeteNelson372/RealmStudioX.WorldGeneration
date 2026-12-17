@@ -1,5 +1,6 @@
 ﻿namespace RealmStudioX.WorldGeneration.LandformGeneration;
 
+using RealmStudioShapeRenderingLib;
 using SkiaSharp;
 
 /// <summary>
@@ -15,6 +16,8 @@ public sealed class LandformGenerationResult : IDisposable
     public int Seed { get; }
 
     public int PointCount { get; }
+
+    public LandformTerrainType TerrainType { get; set; } = LandformTerrainType.Unclassified;
 
     internal LandformGenerationResult(
         SKPath geometry,

@@ -345,48 +345,71 @@ public static class WorldGenerationAllocator
         return rects;
     }
 
-    private static List<WorldFeatureRectangle> CreateIcecapRectangles(SKRect mapBounds, WorldGenerationSettings settings, Random random)
+    private static List<WorldFeatureRectangle> CreateIcecapRectangles(
+        SKRect mapBounds,
+        WorldGenerationSettings settings,
+        Random random)
     {
         List<WorldFeatureRectangle> icecaps = [];
 
+        float minWidth = mapBounds.Width * 0.65f;
+        float maxWidth = mapBounds.Width * 0.95f;
+
+        float minHeight = mapBounds.Height * 0.10f;
+        float maxHeight = mapBounds.Height * 0.25f;
+
         if (settings.GenerateNorthPolarIcecap)
         {
-            int width = random.Next((int)(mapBounds.Width / 4.0), (int)(mapBounds.Width - 8));
-            int height = random.Next((int)(mapBounds.Height / 12.0), (int)(mapBounds.Width / 8.0));
-            int left = (int)(mapBounds.MidX - width / 2.0);
-            int top = (int)mapBounds.Top;
+            float width = GetBiasedRandom(random, minWidth, maxWidth);
+            float height = minHeight +
+                (float)random.NextDouble() * (maxHeight - minHeight);
 
-            SKRect northernIcecapRect = new(left, top, left + width, top + height);
+            SKRect bounds = new(
+                mapBounds.MidX - width / 2f,
+                mapBounds.Top,
+                mapBounds.MidX + width / 2f,
+                mapBounds.Top + height);
 
-            WorldFeatureRectangle northernIcecap = new()
+            icecaps.Add(new WorldFeatureRectangle
             {
                 Type = WorldFeatureType.NorthernIcecap,
-                Bounds = northernIcecapRect
-            };
-
-            icecaps.Add(northernIcecap);
+                Bounds = bounds
+            });
         }
 
         if (settings.GenerateSouthPolarIcecap)
         {
-            int width = random.Next((int)(mapBounds.Width / 4.0), (int)(mapBounds.Width - 8));
-            int height = random.Next((int)(mapBounds.Height / 12.0), (int)(mapBounds.Width / 8.0));
-            int left = (int)(mapBounds.MidX - width / 2.0);
-            int top = (int)mapBounds.Bottom - height;
+            float width = GetBiasedRandom(random, minWidth, maxWidth);
+            float height = minHeight +
+                (float)random.NextDouble() * (maxHeight - minHeight);
 
-            SKRect southernIcecapRect = new(left, top, left + width, mapBounds.Bottom);
+            SKRect bounds = new(
+                mapBounds.MidX - width / 2f,
+                mapBounds.Bottom - height,
+                mapBounds.MidX + width / 2f,
+                mapBounds.Bottom);
 
-            WorldFeatureRectangle southernIcecap = new()
+            icecaps.Add(new WorldFeatureRectangle
             {
                 Type = WorldFeatureType.SouthernIcecap,
-                Bounds = southernIcecapRect
-            };
-
-            icecaps.Add(southernIcecap);
+                Bounds = bounds
+            });
         }
 
-
         return icecaps;
+    }
+
+    private static float GetBiasedRandom(
+        Random random,
+        float minimum,
+        float maximum)
+    {
+        float t = (float)random.NextDouble();
+
+        // Bias toward the upper end.
+        t = 1f - (1f - t) * (1f - t);
+
+        return minimum + t * (maximum - minimum);
     }
 
 

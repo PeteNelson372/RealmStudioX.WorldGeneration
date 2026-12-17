@@ -1,6 +1,7 @@
 ﻿
 namespace RealmStudioX.WorldGeneration.WorldGeneration;
 
+using RealmStudioShapeRenderingLib;
 using RealmStudioX.WorldGeneration.LandformGeneration;
 using RealmStudioX.WorldGeneration.LandformGeneration.ArchipelagoGeneration;
 using RealmStudioX.WorldGeneration.LandformGeneration.AtollGeneration;
@@ -9,27 +10,91 @@ using RealmStudioX.WorldGeneration.LandformGeneration.IcecapGeneration;
 using RealmStudioX.WorldGeneration.LandformGeneration.IslandGeneration;
 using SkiaSharp;
 using System.Diagnostics;
+using System.Threading;
 
 public static class WorldGenerator
 {
+    /// <summary>
+    /// Generates a world using the supplied settings.
+    /// This overload preserves compatibility with existing callers.
+    /// </summary>
     public static WorldGenerationResult Generate(
         SKRect mapBounds,
         WorldGenerationSettings settings)
     {
+        return Generate(
+            mapBounds,
+            settings,
+            progress: null,
+            cancellationToken: CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Generates a world, reporting progress and supporting cancellation.
+    /// </summary>
+    public static WorldGenerationResult Generate(
+        SKRect mapBounds,
+        WorldGenerationSettings settings,
+        IProgress<WorldGenerationProgress>? progress,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(settings);
 
+        var reporter = new WorldGenerationProgressReporter(progress);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        reporter.Report(
+            WorldGenerationPhase.Preparing,
+            "Preparing world generation...",
+            0,
+            1);
+
+        // CreateWorldLayout is currently synchronous and does not
+        // support cancellation internally.
         List<WorldFeatureRectangle> featureRectangles =
             WorldGenerationAllocator.CreateWorldLayout(
                 mapBounds,
                 settings);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        reporter.Report(
+            WorldGenerationPhase.WorldLayout,
+            "World layout completed.",
+            1,
+            1);
 
         var landforms = new List<LandformGenerationResult>();
         int? seed = settings.Seed;
 
         try
         {
-            foreach (WorldFeatureRectangle feature in featureRectangles)
+            int totalFeatures = featureRectangles.Count;
+
+            reporter.Report(
+                WorldGenerationPhase.LandformGeneration,
+                "Generating landforms...",
+                0,
+                totalFeatures);
+
+            for (int i = 0; i < totalFeatures; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                WorldFeatureRectangle feature = featureRectangles[i];
+
+                string featureName =
+                    GetFeatureDisplayName(feature.Type);
+
+                reporter.Report(
+                    WorldGenerationPhase.LandformGeneration,
+                    $"Generating {featureName} ({i + 1} of {totalFeatures})...",
+                    i,
+                    totalFeatures,
+                    i + 1,
+                    totalFeatures);
+
                 var options = new LandformGenerationOptions
                 {
                     Seed = feature.Seed
@@ -42,9 +107,15 @@ public static class WorldGenerator
                             using LandformGroupGenerationResult group =
                                 ContinentGeometryGenerator.Generate(
                                     feature.Bounds,
-                                    options);
+                                    options,
+                                    reporter,
+                                    cancellationToken);
 
-                            AddGroup(group, landforms);
+                            AddGroup(
+                                group,
+                                landforms,
+                                LandformTerrainType.Continent,
+                                LandformTerrainType.CoastalIsland);
 
                             group.Bounds = feature.Bounds;
 
@@ -58,7 +129,11 @@ public static class WorldGenerator
                                     feature.Bounds,
                                     options);
 
+                            result.TerrainType =
+                                LandformTerrainType.Island;
+
                             landforms.Add(result);
+
                             break;
                         }
 
@@ -69,7 +144,12 @@ public static class WorldGenerator
                                     feature.Bounds,
                                     options);
 
-                            AddGroup(group, landforms);
+                            AddGroup(
+                                group,
+                                landforms,
+                                LandformTerrainType.ArchipelagoIsland,
+                                LandformTerrainType.ArchipelagoIsland);
+
                             break;
                         }
 
@@ -80,31 +160,46 @@ public static class WorldGenerator
                                     feature.Bounds,
                                     options);
 
-                            AddGroup(group, landforms);
+                            AddGroup(
+                                group,
+                                landforms,
+                                LandformTerrainType.AtollIsland,
+                                LandformTerrainType.AtollIsland);
+
                             break;
                         }
 
                     case WorldFeatureType.NorthernIcecap:
                         {
-                            LandformGenerationResult result =
+                            using LandformGroupGenerationResult group =
                                 IcecapGeometryGenerator.Generate(
                                     feature.Bounds,
                                     options,
                                     IcecapHemisphere.Northern);
 
-                            landforms.Add(result);
+                            AddGroup(
+                                group,
+                                landforms,
+                                LandformTerrainType.NorthernIcecap,
+                                LandformTerrainType.CoastalIsland);
+
                             break;
                         }
 
                     case WorldFeatureType.SouthernIcecap:
                         {
-                            LandformGenerationResult result =
+                            using LandformGroupGenerationResult group =
                                 IcecapGeometryGenerator.Generate(
                                     feature.Bounds,
                                     options,
                                     IcecapHemisphere.Southern);
 
-                            landforms.Add(result);
+                            AddGroup(
+                                group,
+                                landforms,
+                                LandformTerrainType.SouthernIcecap,
+                                LandformTerrainType.CoastalIsland);
+
                             break;
                         }
 
@@ -114,16 +209,61 @@ public static class WorldGenerator
                             feature.Type,
                             "Unsupported world feature type.");
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                reporter.Report(
+                    WorldGenerationPhase.LandformGeneration,
+                    $"Completed {featureName}.",
+                    i + 1,
+                    totalFeatures,
+                    i + 1,
+                    totalFeatures);
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            reporter.Report(
+                WorldGenerationPhase.Finalization,
+                "Calculating land coverage...",
+                0,
+                1);
 
             float actualLandCoverage =
                 LandAreaEstimator.EstimateCoverage(
                     mapBounds,
                     landforms);
 
-            float mapArea = mapBounds.Width * mapBounds.Height;
+            cancellationToken.ThrowIfCancellationRequested();
+
+            float mapArea =
+                mapBounds.Width * mapBounds.Height;
+
             float targetLandArea =
                 mapArea * (1f - settings.OceanCoverage / 100f);
+
+            Debug.WriteLine(
+                $"World generation completed. Seed: {seed ?? 0}");
+
+            Debug.WriteLine(
+                $"Planned features: {featureRectangles.Count}");
+
+            Debug.WriteLine(
+                $"Generated landforms: {landforms.Count}");
+
+            Debug.WriteLine(
+                $"Target land coverage: {targetLandArea / mapArea:P1}");
+
+            Debug.WriteLine(
+                $"Actual land coverage: {actualLandCoverage:P1}");
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            reporter.Report(
+                WorldGenerationPhase.Finalization,
+                "World generation completed.",
+                1,
+                1);
 
             return new WorldGenerationResult(
                 landforms,
@@ -132,6 +272,7 @@ public static class WorldGenerator
         }
         catch
         {
+            // This also handles OperationCanceledException.
             foreach (LandformGenerationResult landform in landforms)
                 landform.Dispose();
 
@@ -139,13 +280,47 @@ public static class WorldGenerator
         }
     }
 
+    private static string GetFeatureDisplayName(
+        WorldFeatureType type)
+    {
+        return type switch
+        {
+            WorldFeatureType.Continent => "continent",
+            WorldFeatureType.Island => "island",
+            WorldFeatureType.Archipelago => "archipelago",
+            WorldFeatureType.Atoll => "atoll",
+            WorldFeatureType.NorthernIcecap => "northern icecap",
+            WorldFeatureType.SouthernIcecap => "southern icecap",
+            _ => type.ToString()
+        };
+    }
+
+    /// <summary>
+    /// Clones the generated group into the destination list,
+    /// assigning the primary classification to the first result
+    /// and the secondary classification to all remaining results.
+    /// </summary>
     private static void AddGroup(
         LandformGroupGenerationResult group,
-        List<LandformGenerationResult> destination)
+        List<LandformGenerationResult> destination,
+        LandformTerrainType primaryTerrainType,
+        LandformTerrainType secondaryTerrainType)
     {
-        foreach (LandformGenerationResult source in group.Landforms)
+        ArgumentNullException.ThrowIfNull(group);
+        ArgumentNullException.ThrowIfNull(destination);
+
+        for (int i = 0; i < group.Landforms.Count; i++)
         {
-            destination.Add(CloneResult(source));
+            LandformGenerationResult source = group.Landforms[i];
+
+            LandformGenerationResult clone = CloneResult(source);
+
+            clone.TerrainType =
+                i == 0
+                    ? primaryTerrainType
+                    : secondaryTerrainType;
+
+            destination.Add(clone);
         }
     }
 
@@ -156,6 +331,9 @@ public static class WorldGenerator
             new SKPath(source.Geometry),
             source.GenerationBounds,
             source.Seed,
-            source.PointCount);
+            source.PointCount)
+        {
+            TerrainType = source.TerrainType
+        };
     }
 }

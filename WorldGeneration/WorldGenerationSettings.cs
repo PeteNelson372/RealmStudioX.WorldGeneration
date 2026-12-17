@@ -36,6 +36,8 @@ public sealed class WorldGenerationSettings
 
     public bool IncludeAtolls { get; set; } = true;
 
+    public bool GenerateHeightmap { get; set; } = true;
+
     // Reproducibility
     public int? Seed { get; set; }
 }
