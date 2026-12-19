@@ -54,6 +54,11 @@ public static class HeightMapGenerator
 {
     private const float CoastlineTolerance = 1.0f;
 
+    // A modest increase to the existing terrain variation. This applies only
+    // to the fluctuating noise components; elevation bias and all mountain
+    // generation behavior remain unchanged.
+    private const float TerrainNoiseStrength = 1.15f;
+
     /// <summary>
     /// Generates a heightmap into a detached buffer.
     /// The live MapHeightMap is not modified by this method.
@@ -175,141 +180,81 @@ public static class HeightMapGenerator
                     heightMap.MinimumElevation);
 
             // ---------------------------------------------------------
-            // Stage 3: Generate explicit elevation features.
+            // Stage 3: Construct the complete underlying terrain field.
+            // Mountains are deliberately generated only after this field
+            // exists, so candidate selection sees the actual terrain.
             // ---------------------------------------------------------
 
-            ElevationFeatureGenerationResult featureGeneration =
-                ElevationFeatureGenerator.GenerateDetailed(
-                    analysis,
-                    profile,
-                    CombineSeed(seed, landformIndex),
-                    cancellationToken);
-
-            IReadOnlyList<ElevationFeature> features =
-                featureGeneration.Features;
-
-            // MountainBeltSegments is retained in the result type for
-            // compatibility, but range terrain is now entirely composed
-            // of individual MountainFeature instances.
-            cancellationToken.ThrowIfCancellationRequested();
-
             SKRect bounds = analysis.RasterBounds;
-
             int left = Math.Max(0, (int)bounds.Left);
             int top = Math.Max(0, (int)bounds.Top);
             int right = Math.Min(width - 1, (int)bounds.Right - 1);
             int bottom = Math.Min(height - 1, (int)bounds.Bottom - 1);
+            int localWidth = right - left + 1;
+            int localHeight = bottom - top + 1;
 
-            System.Diagnostics.Debug.WriteLine(
-                $"Landform {landformIndex + 1}/{landforms.Count}: " +
-                $"Type={profile.TerrainType}, " +
-                $"Area={analysis.FilledArea:N0}, " +
-                $"SizeFactor={profile.SizeFactor:F3}, " +
-                $"MaximumInteriorDistance={analysis.MaximumInteriorDistance:F1}, " +
-                $"MaximumPeak={profile.MaximumPeakElevation:F0}, " +
-                $"GeneratedFeatures={features.Count}");
+            if (localWidth <= 0 || localHeight <= 0)
+                continue;
 
-            foreach (ElevationFeature feature in features)
+            float[,] baseField = new float[localWidth, localHeight];
+            float[,] warpedField = new float[localWidth, localHeight];
+
+            for (int localY = 0; localY < localHeight; localY++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                System.Diagnostics.Debug.WriteLine(
-                    $"  Elevation feature: {feature.GetType().Name}");
-            }
-
-            // ---------------------------------------------------------
-            // Stage 4: Construct the elevation field.
-            // ---------------------------------------------------------
-
-            for (int y = top; y <= bottom; y++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                for (int x = left; x <= right; x++)
+                int y = top + localY;
+                for (int localX = 0; localX < localWidth; localX++)
                 {
+                    int x = left + localX;
                     if (!analysis.IsLand(x, y))
                         continue;
 
-                    float coastDistance =
-                        analysis.GetDistanceToCoast(x, y);
-
-                    float normalizedCoastDistance =
-                        analysis.GetNormalizedCoastDistance(x, y);
-
-                    // Keep the immediate coastline at sea level.
-                    if (analysis.HasCoastline &&
-                        coastDistance <= CoastlineTolerance)
-                    {
-                        elevations[x, y] = 0f;
+                    float coastDistance = analysis.GetDistanceToCoast(x, y);
+                    if (analysis.HasCoastline && coastDistance <= CoastlineTolerance)
                         continue;
-                    }
 
-                    // -------------------------------------------------
-                    // A. Broad terrain elevation envelope.
-                    // -------------------------------------------------
+                    float normalizedCoastDistance = analysis.GetNormalizedCoastDistance(x, y);
+                    float baseElevation = EvaluateBaseElevation(normalizedCoastDistance, profile);
+                    
+                    baseElevation += EvaluateTerrainNoise(
+                        x, y, normalizedCoastDistance, profile, settings, seed,
+                        largeFrequency, mediumFrequency, smallFrequency, fineFrequency,
+                        largeWeight, mediumWeight, smallWeight);
 
-                    float baseElevation =
-                        EvaluateBaseElevation(
-                            normalizedCoastDistance,
-                            profile);
-
-                    // -------------------------------------------------
-                    // B. Add natural terrain variation to the underlying
-                    // landform before placing explicit features. This makes
-                    // mountains, plateaus, and highlands rise out of terrain
-                    // that already has its own hills and valleys.
-                    // -------------------------------------------------
-
-                    float terrainNoise =
-                        EvaluateTerrainNoise(
-                            x,
-                            y,
-                            normalizedCoastDistance,
-                            profile,
-                            settings,
-                            seed,
-                            largeFrequency,
-                            mediumFrequency,
-                            smallFrequency,
-                            fineFrequency,
-                            largeWeight,
-                            mediumWeight,
-                            smallWeight);
-
-                    baseElevation += terrainNoise;
-
-                    // -------------------------------------------------
-                    // C. Explicit elevation features.
-                    // -------------------------------------------------
-
-                    EvaluateElevationFeatures(
-                        features,
-                        x,
-                        y,
-                        out float featureElevation,
-                        out float depressionElevation,
-                        out float directionalTerrainRelief);
-
-                    // -------------------------------------------------
-                    // D. Combine and constrain the elevation.
-                    // -------------------------------------------------
-
-                    float elevation =
-                        baseElevation +
-                        featureElevation +
-                        depressionElevation +
-                        directionalTerrainRelief;
-
-                    // Depression features are temporarily disabled. Keep all
-                    // land elevations at or above sea level while retaining
-                    // signed valley relief that cuts into surrounding terrain.
-                    elevation = Math.Clamp(
-                        elevation,
-                        0f,
-                        heightMap.MaximumElevation);
-
-                    elevations[x, y] = elevation;
+                    baseField[localX, localY] = Math.Clamp(
+                        baseElevation, 0f, heightMap.MaximumElevation);
                 }
+            }
+
+            // ---------------------------------------------------------
+            // Stage 4: Find ridge high points and generate mountain
+            // parameter sets independently of the legacy feature system.
+            // ---------------------------------------------------------
+
+            IReadOnlyList<MountainParameters> mountains =
+                MountainParametersGenerator.Generate(
+                    baseField, left, top, analysis, profile,
+                    CombineSeed(seed, landformIndex), cancellationToken);
+
+            System.Diagnostics.Debug.WriteLine(
+                $"Landform {landformIndex + 1}/{landforms.Count}: " +
+                $"Type={profile.TerrainType}, Area={analysis.FilledArea:N0}, " +
+                $"Mountains={mountains.Count}");
+
+            // ---------------------------------------------------------
+            // Stage 5: Warp the original base field. Every mountain is
+            // evaluated against the same unmodified source field.
+            // ---------------------------------------------------------
+
+            MountainElevationWarper.Apply(
+                baseField, warpedField, left, top, analysis, mountains,
+                heightMap.MaximumElevation, cancellationToken);
+
+            for (int localY = 0; localY < localHeight; localY++)
+            {
+                int y = top + localY;
+                for (int localX = 0; localX < localWidth; localX++)
+                    elevations[left + localX, y] = warpedField[localX, localY];
             }
 
             progressReporter?.Report(
@@ -334,6 +279,7 @@ public static class HeightMapGenerator
 
         return new HeightMapGenerationResult(elevations, seed);
     }
+
 
     // =================================================================
     // Terrain envelope
@@ -364,707 +310,6 @@ public static class HeightMapGenerator
                envelope;
     }
 
-    // =================================================================
-    // Explicit elevation feature evaluation
-    // =================================================================
-
-    /// <summary>
-    /// Evaluates every generated feature at one world coordinate.
-    ///
-    /// Positive features are combined using their maximum contribution
-    /// rather than simply added together. This prevents overlapping
-    /// mountain systems from producing unrealistically high elevations.
-    ///
-    /// Depression contributions are accumulated separately.
-    /// </summary>
-    private static void EvaluateElevationFeatures(
-        IReadOnlyList<ElevationFeature> features,
-        int x,
-        int y,
-        out float positiveElevation,
-        out float depressionElevation,
-        out float directionalTerrainRelief)
-    {
-        float otherPositiveElevation = 0f;
-        float mountainEnvelopeElevation = 0f;
-        float mountainPeakElevation = 0f;
-        float individualMountainRelief = 0f;
-        float maximumMountainPeak = 0f;
-        depressionElevation = 0f;
-
-        for (int i = 0; i < features.Count; i++)
-        {
-            ElevationFeature feature = features[i];
-
-            // DepressionFeature generation/evaluation is intentionally
-            // disabled while basin placement and shaping are being revised.
-            if (feature is DepressionFeature)
-                continue;
-
-            if (feature is MountainRangeEnvelopeFeature envelope)
-            {
-                mountainEnvelopeElevation = Math.Max(
-                    mountainEnvelopeElevation,
-                    EvaluateMountainRangeEnvelope(envelope, x, y));
-                continue;
-            }
-
-            if (feature is MountainFeature mountain)
-            {
-                mountainPeakElevation = Math.Max(
-                    mountainPeakElevation,
-                    EvaluateMountain(mountain, x, y, i));
-                individualMountainRelief +=
-                    EvaluateIndividualMountainTerrainRelief(
-                        mountain,
-                        x,
-                        y,
-                        i);
-                maximumMountainPeak = Math.Max(
-                    maximumMountainPeak,
-                    mountain.PeakElevation);
-                continue;
-            }
-
-            otherPositiveElevation = Math.Max(
-                otherPositiveElevation,
-                EvaluatePositiveFeature(feature, x, y, i));
-        }
-
-        // Mountain ranges are made from individual mountains and hills.
-        // There is no continuous raised belt or separate foreland field:
-        // each feature contributes through the same mountain evaluator.
-        positiveElevation = mountainEnvelopeElevation + Math.Max(
-            otherPositiveElevation,
-            mountainPeakElevation);
-
-        float mountainReliefLimit = maximumMountainPeak * 0.075f;
-        individualMountainRelief = Math.Clamp(
-            individualMountainRelief,
-            -mountainReliefLimit,
-            mountainReliefLimit);
-
-        directionalTerrainRelief = individualMountainRelief;
-    }
-
-    private static float EvaluateMountainRangeEnvelope(
-        MountainRangeEnvelopeFeature envelope,
-        float x,
-        float y)
-    {
-        if (envelope.Spine.Count < 2 || envelope.HalfWidth <= 0f ||
-            !envelope.Bounds.Contains(x, y))
-            return 0f;
-
-        float distance = DistanceToPolyline(
-            new SKPoint(x, y), envelope.Spine);
-        float normalized = distance / envelope.HalfWidth;
-        if (normalized >= 1f)
-            return 0f;
-
-        // Smoothstep falloff has zero contribution at the exact outer edge.
-        float t = 1f - normalized;
-        float falloff = t * t * (3f - 2f * t);
-
-        // Keep the envelope perfectly smooth for this evaluation pass.
-        // Noise is intentionally disabled until the spine and principal
-        // mountain shapes have been approved.
-        return envelope.MaximumElevation * falloff;
-    }
-
-    private static float DistanceToPolyline(
-        SKPoint point, IReadOnlyList<SKPoint> polyline)
-    {
-        float closestSquared = float.MaxValue;
-        for (int i = 0; i < polyline.Count - 1; i++)
-        {
-            SKPoint a = polyline[i];
-            SKPoint b = polyline[i + 1];
-            float dx = b.X - a.X;
-            float dy = b.Y - a.Y;
-            float lengthSquared = dx * dx + dy * dy;
-            float t = lengthSquared > 0f
-                ? Math.Clamp(((point.X - a.X) * dx + (point.Y - a.Y) * dy) / lengthSquared, 0f, 1f)
-                : 0f;
-            float ox = point.X - (a.X + dx * t);
-            float oy = point.Y - (a.Y + dy * t);
-            closestSquared = Math.Min(closestSquared, ox * ox + oy * oy);
-        }
-        return MathF.Sqrt(closestSquared);
-    }
-
-    private static float EvaluatePositiveFeature(
-        ElevationFeature feature,
-        float x,
-        float y,
-        int featureIndex)
-    {
-        switch (feature)
-        {
-            case MountainFeature mountain:
-                return EvaluateMountain(
-                    mountain,
-                    x,
-                    y,
-                    featureIndex);
-
-            case PlateauFeature plateau:
-                return EvaluatePlateau(
-                    plateau,
-                    x,
-                    y,
-                    featureIndex);
-
-            case HighlandFeature highland:
-                // This also handles IcecapHighlandFeature and
-                // AtollHighlandFeature, which derive from HighlandFeature.
-                return EvaluateHighland(
-                    highland,
-                    x,
-                    y,
-                    featureIndex);
-
-            default:
-                return 0f;
-        }
-    }
-
-    // -------------------------------------------------------------
-    // Mountain belt
-    // -------------------------------------------------------------
-
-    private static float EvaluateIndividualMountainTerrainRelief(
-        MountainFeature mountain,
-        float x,
-        float y,
-        int featureIndex)
-    {
-        if (mountain.RadiusX <= 0f || mountain.RadiusY <= 0f ||
-            mountain.PeakElevation <= 0f)
-        {
-            return 0f;
-        }
-
-        float dx = x - mountain.Center.X;
-        float dy = y - mountain.Center.Y;
-        float cos = MathF.Cos(mountain.RotationRadians);
-        float sin = MathF.Sin(mountain.RotationRadians);
-        float localX = dx * cos + dy * sin;
-        float localY = -dx * sin + dy * cos;
-        float nx = localX / mountain.RadiusX;
-        float ny = localY / mountain.RadiusY;
-        float radial = MathF.Sqrt(nx * nx + ny * ny) /
-            Math.Max(1f, mountain.FoothillRadiusMultiplier);
-
-        if (radial < 0.22f || radial >= 1.05f)
-            return 0f;
-
-        float angle = MathF.Atan2(ny, nx);
-        int lobeCount = 5 + (int)(Math.Abs(mountain.PeakElevation * 1000f) % 4f);
-        float warp = ValueNoise(
-            x * 0.004f,
-            y * 0.004f,
-            featureIndex * 7919 + 0x31A7,
-            0xC93E5B) * 0.8f;
-        // Polar-domain warped noise produces irregular mountain spurs.
-        // The previous angular sine functions created evenly spaced,
-        // flower-like ridges around the mountain foothills.
-        float angularCoordinate =
-            angle * lobeCount / MathF.Tau;
-
-        float radialCoordinate = radial * 4.2f;
-
-        float spurNoise = ValueNoise(
-            angularCoordinate + warp * 0.65f,
-            radialCoordinate + warp * 0.28f,
-            featureIndex * 7919 + 0x31A7,
-            0xD17C4B);
-
-        float secondarySpurNoise = ValueNoise(
-            angularCoordinate * 1.73f - warp * 0.42f,
-            radialCoordinate * 1.38f + warp,
-            featureIndex * 7919 + 0x31A7,
-            0xE28D5C);
-
-        float innerFade = SmoothStep(0.22f, 0.48f, radial);
-        float outerFade = 1f - SmoothStep(0.78f, 1.05f, radial);
-        float amplitude = mountain.PeakElevation * 0.065f;
-        float spurPattern = spurNoise * 0.72f +
-                            secondarySpurNoise * 0.28f;
-
-        return spurPattern * amplitude * innerFade * outerFade;
-    }
-
-    private static float SmoothStep(float edge0, float edge1, float value)
-    {
-        float t = Math.Clamp((value - edge0) / (edge1 - edge0), 0f, 1f);
-        return t * t * (3f - 2f * t);
-    }
-
-    /// <summary>
-    /// A rounded dome profile for the mountain-belt backbone. The
-    /// exponential curve has no flat central shelf and reaches zero
-    /// smoothly at the outer foothill boundary.
-    /// </summary>
-    private static float EvaluateMountain(
-        MountainFeature mountain,
-        float x,
-        float y,
-        int featureIndex)
-    {
-        if (mountain.RadiusX <= 0f ||
-            mountain.RadiusY <= 0f ||
-            mountain.PeakElevation <= 0f)
-        {
-            return 0f;
-        }
-
-        // RadiusX/RadiusY describe the central mountain body. The
-        // foothills extend well beyond that body, creating a broad
-        // transition into the surrounding terrain.
-        float foothillRadiusMultiplier =
-            Math.Max(1f, mountain.FoothillRadiusMultiplier);
-
-        float coreRadius = GetIrregularEllipseRadius(
-            x,
-            y,
-            mountain.Center,
-            mountain.RadiusX,
-            mountain.RadiusY,
-            mountain.RotationRadians,
-            mountain.ShapeIrregularity,
-            featureIndex);
-
-        // Apply a gentle directional asymmetry. The preferred direction
-        // is deterministic for this feature, so a fixed seed produces
-        // the same mountain shape.
-        float dx = x - mountain.Center.X;
-        float dy = y - mountain.Center.Y;
-
-        float cos = MathF.Cos(mountain.RotationRadians);
-        float sin = MathF.Sin(mountain.RotationRadians);
-
-        float localX = dx * cos + dy * sin;
-        float localY = -dx * sin + dy * cos;
-
-        float angle = MathF.Atan2(
-            localY / mountain.RadiusY,
-            localX / mountain.RadiusX);
-
-        // SlopeDirectionRadians is a world-space direction. The angle
-        // above is in the mountain's rotated local coordinate system.
-        float preferredDirection =
-            mountain.SlopeDirectionRadians - mountain.RotationRadians;
-
-        float asymmetry = Math.Clamp(
-            mountain.SlopeAsymmetry,
-            0f,
-            0.45f);
-
-        float directionalScale =
-            1f + asymmetry * MathF.Cos(angle - preferredDirection);
-
-        float normalizedRadius =
-            coreRadius /
-            (foothillRadiusMultiplier * directionalScale);
-
-        if (normalizedRadius >= 1f)
-            return 0f;
-
-        float elevationFraction =
-            EvaluateMountainElevationProfile(normalizedRadius);
-
-        // Retain the existing feature parameter as a modest control over
-        // overall profile curvature. The default value of 2 leaves the
-        // authored profile unchanged.
-        float exponent = Math.Clamp(
-            mountain.FalloffExponent / 2f,
-            0.75f,
-            1.80f);
-
-        elevationFraction = MathF.Pow(
-            Math.Clamp(elevationFraction, 0f, 1f),
-            exponent);
-
-        return mountain.PeakElevation * elevationFraction;
-    }
-
-    /// <summary>
-    /// Evaluates the mountain's elevation profile from summit (0) to
-    /// the outer foothill boundary (1). The profile deliberately has
-    /// a broad, gentle lower slope and increasingly steep upper slopes.
-    /// </summary>
-    private static float EvaluateMountainElevationProfile(float radius)
-    {
-        ReadOnlySpan<(float Radius, float Elevation)> profile =
-        [
-            (0.00f, 1.00f),
-            (0.10f, 0.98f),
-            (0.25f, 0.91f),
-            (0.42f, 0.78f),
-            (0.58f, 0.58f),
-            (0.73f, 0.35f),
-            (0.87f, 0.13f),
-            (1.00f, 0.00f)
-        ];
-
-        if (radius <= profile[0].Radius)
-            return profile[0].Elevation;
-
-        for (int i = 1; i < profile.Length; i++)
-        {
-            (float previousRadius, float previousElevation) =
-                profile[i - 1];
-
-            (float currentRadius, float currentElevation) =
-                profile[i];
-
-            if (radius > currentRadius)
-                continue;
-
-            float interval = currentRadius - previousRadius;
-            float t = (radius - previousRadius) / interval;
-
-            float currentSlope =
-                (currentElevation - previousElevation) / interval;
-
-            float previousSlope = i > 1
-                ? (previousElevation - profile[i - 2].Elevation) /
-                  (previousRadius - profile[i - 2].Radius)
-                : currentSlope;
-
-            float nextSlope = i < profile.Length - 1
-                ? (profile[i + 1].Elevation - currentElevation) /
-                  (profile[i + 1].Radius - currentRadius)
-                : currentSlope;
-
-            float startTangent = i == 1
-                ? currentSlope
-                : MonotoneTangent(previousSlope, currentSlope);
-
-            float endTangent = i == profile.Length - 1
-                ? currentSlope
-                : MonotoneTangent(currentSlope, nextSlope);
-
-            // Monotone cubic Hermite interpolation keeps the profile
-            // smooth without introducing flat shelves at every control
-            // point or overshooting between elevation samples.
-            float t2 = t * t;
-            float t3 = t2 * t;
-
-            float h00 = 2f * t3 - 3f * t2 + 1f;
-            float h10 = t3 - 2f * t2 + t;
-            float h01 = -2f * t3 + 3f * t2;
-            float h11 = t3 - t2;
-
-            return
-                h00 * previousElevation +
-                h10 * interval * startTangent +
-                h01 * currentElevation +
-                h11 * interval * endTangent;
-        }
-
-        return 0f;
-    }
-
-    private static float MonotoneTangent(float firstSlope, float secondSlope)
-    {
-        if (firstSlope == 0f ||
-            secondSlope == 0f ||
-            MathF.Sign(firstSlope) != MathF.Sign(secondSlope))
-        {
-            return 0f;
-        }
-
-        // Harmonic mean prevents overshoot for monotonic profile data.
-        return 2f * firstSlope * secondSlope /
-               (firstSlope + secondSlope);
-    }
-
-    // -------------------------------------------------------------
-    // Highland
-    // -------------------------------------------------------------
-
-    private static float EvaluateHighland(
-        HighlandFeature highland,
-        float x,
-        float y,
-        int featureIndex)
-    {
-        float radius = GetIrregularEllipseRadius(
-            x,
-            y,
-            highland.Center,
-            highland.RadiusX,
-            highland.RadiusY,
-            highland.RotationRadians,
-            highland.ShapeIrregularity,
-            featureIndex);
-
-        if (radius >= 1f)
-            return 0f;
-
-        float shape = MathF.Pow(
-            1f - radius,
-            highland.EdgeFalloffExponent);
-
-        return highland.Elevation * shape;
-    }
-
-    // -------------------------------------------------------------
-    // Plateau
-    // -------------------------------------------------------------
-
-    private static float EvaluatePlateau(
-        PlateauFeature plateau,
-        float x,
-        float y,
-        int featureIndex)
-    {
-        float radius = GetIrregularEllipseRadius(
-            x,
-            y,
-            plateau.Center,
-            plateau.RadiusX,
-            plateau.RadiusY,
-            plateau.RotationRadians,
-            plateau.ShapeIrregularity,
-            featureIndex);
-
-        if (radius >= 1f)
-            return 0f;
-
-        float flatness = Math.Clamp(
-            plateau.TopFlatness,
-            0f,
-            0.99f);
-
-        float shape;
-
-        if (radius <= flatness)
-        {
-            // A relatively level interior with a slight natural variation.
-            float interior = flatness > 0f
-                ? radius / flatness
-                : 0f;
-
-            shape = 1f - 0.04f * interior;
-        }
-        else
-        {
-            float edgePosition =
-                (radius - flatness) / (1f - flatness);
-
-            edgePosition = Math.Clamp(
-                edgePosition,
-                0f,
-                1f);
-
-            shape = MathF.Pow(
-                1f - edgePosition,
-                plateau.EdgeSteepness);
-        }
-
-        return plateau.Elevation * shape;
-    }
-
-    // -------------------------------------------------------------
-    // Depression
-    // -------------------------------------------------------------
-
-    private static void EvaluateDepression(
-        DepressionFeature depression,
-        float x,
-        float y,
-        out float positiveElevation,
-        out float negativeElevation)
-    {
-        positiveElevation = 0f;
-        negativeElevation = 0f;
-
-        if (depression.BasinRadiusX <= 0f ||
-            depression.BasinRadiusY <= 0f)
-        {
-            return;
-        }
-
-        float radius = GetIrregularEllipseRadius(
-            x,
-            y,
-            depression.Center,
-            depression.BasinRadiusX,
-            depression.BasinRadiusY,
-            depression.RotationRadians,
-            depression.BasinIrregularity,
-            0);
-
-        // Basin contribution.
-        if (radius < 1f)
-        {
-            float floorFlatness = Math.Clamp(
-                depression.BasinFloorFlatness,
-                0f,
-                0.95f);
-
-            float basinShape;
-
-            if (radius <= floorFlatness)
-            {
-                basinShape = 1f;
-            }
-            else
-            {
-                float edgePosition =
-                    (radius - floorFlatness) /
-                    (1f - floorFlatness);
-
-                basinShape = MathF.Pow(
-                    1f - edgePosition,
-                    depression.BasinFalloffExponent);
-            }
-
-            negativeElevation =
-                -depression.BasinDepth * basinShape;
-        }
-
-        // Optional elevated rim.
-        if (depression.HasElevatedRim &&
-            depression.RimHeight > 0f &&
-            depression.RimWidth > 0f)
-        {
-            float rimOuterRadius =
-                1f + depression.RimWidth;
-
-            float rimRadius = GetIrregularEllipseRadius(
-                x,
-                y,
-                depression.Center,
-                depression.BasinRadiusX,
-                depression.BasinRadiusY,
-                depression.RotationRadians,
-                depression.RimIrregularity,
-                1);
-
-            if (rimRadius >= 1f &&
-                rimRadius <= rimOuterRadius)
-            {
-                float rimPosition =
-                    (rimRadius - 1f) /
-                    depression.RimWidth;
-
-                float rimShape = MathF.Sin(
-                    rimPosition * MathF.PI);
-
-                positiveElevation = Math.Max(
-                    positiveElevation,
-                    depression.RimHeight * rimShape);
-            }
-        }
-
-        // Optional central uplift.
-        if (depression.HasCentralPeak &&
-            depression.CentralPeakHeight > 0f &&
-            depression.CentralPeakRadius > 0f)
-        {
-            float dx = x - depression.Center.X;
-            float dy = y - depression.Center.Y;
-
-            float cos = MathF.Cos(depression.RotationRadians);
-            float sin = MathF.Sin(depression.RotationRadians);
-
-            float localX = dx * cos + dy * sin;
-            float localY = -dx * sin + dy * cos;
-
-            float centralRadius = MathF.Sqrt(
-                Square(localX / depression.CentralPeakRadius) +
-                Square(localY / depression.CentralPeakRadius));
-
-            if (centralRadius < 1f)
-            {
-                float peakShape = MathF.Pow(
-                    1f - centralRadius,
-                    depression.CentralPeakFalloffExponent);
-
-                positiveElevation = Math.Max(
-                    positiveElevation,
-                    depression.CentralPeakHeight * peakShape);
-            }
-        }
-    }
-
-    // =================================================================
-    // Geometry helpers
-    // =================================================================
-
-    /// <summary>
-    /// Returns the normalized radius of a rotated, irregular ellipse.
-    /// A result of 1 lies on its boundary.
-    /// </summary>
-    private static float GetIrregularEllipseRadius(
-        float x,
-        float y,
-        SKPoint center,
-        float radiusX,
-        float radiusY,
-        float rotation,
-        float irregularity,
-        int featureIndex)
-    {
-        if (radiusX <= 0f || radiusY <= 0f)
-            return float.MaxValue;
-
-        float dx = x - center.X;
-        float dy = y - center.Y;
-
-        float cos = MathF.Cos(rotation);
-        float sin = MathF.Sin(rotation);
-
-        float localX = dx * cos + dy * sin;
-        float localY = -dx * sin + dy * cos;
-
-        float normalizedX = localX / radiusX;
-        float normalizedY = localY / radiusY;
-
-        float radius = MathF.Sqrt(
-            normalizedX * normalizedX +
-            normalizedY * normalizedY);
-
-        if (irregularity <= 0f || radius <= 0f)
-            return radius;
-
-        float angle = MathF.Atan2(
-            normalizedY,
-            normalizedX);
-
-        float shapeFactor = GetShapeFactor(
-            angle,
-            irregularity,
-            featureIndex);
-
-        return radius / shapeFactor;
-    }
-
-    private static float GetShapeFactor(
-        float angle,
-        float irregularity,
-        int featureIndex)
-    {
-        float phase = featureIndex * 1.713f;
-
-        float variation =
-            0.50f * MathF.Sin(angle * 3f + phase) +
-            0.30f * MathF.Sin(angle * 5f - phase * 0.7f) +
-            0.20f * MathF.Sin(angle * 7f + phase * 1.3f);
-
-        return Math.Max(
-            0.1f,
-            1f + irregularity * variation);
-    }
-
-
-
-    private static float Square(float value) =>
-        value * value;
 
     // =================================================================
     // Noise
@@ -1140,19 +385,21 @@ public static class HeightMapGenerator
 
         float mediumContribution =
             medium * profile.MediumScaleNoiseAmplitude *
-            elevationScale * mediumWeight * 1.42f;
+            elevationScale * mediumWeight * 1.60f;
 
         float smallContribution =
             small * profile.SmallScaleNoiseAmplitude *
-            elevationScale * smallWeight * 1.48f;
+            elevationScale * smallWeight * 1.70f;
 
         float fineContribution =
             fine * profile.SmallScaleNoiseAmplitude *
-            elevationScale * 0.56f;
+            elevationScale * 0.72f;
 
         float ridgeContribution =
             ridged * profile.MediumScaleNoiseAmplitude *
-            elevationScale * 0.48f;
+            elevationScale * 0.1f;
+
+        //float ridgeContribution = 0f;
 
         float totalAmplitude = elevationScale * (
             profile.LargeScaleNoiseAmplitude * largeWeight +
@@ -1161,13 +408,15 @@ public static class HeightMapGenerator
             profile.SmallScaleNoiseAmplitude * 0.56f +
             profile.MediumScaleNoiseAmplitude * 0.48f);
 
-        float noise =
+        float noise = (
             largeContribution +
             mediumContribution +
             smallContribution +
             fineContribution +
-            ridgeContribution;
+            ridgeContribution) * TerrainNoiseStrength;
 
+        // Keep the configured average-elevation bias independent of the
+        // variation-strength adjustment.
         noise += settings.ElevationBias * totalAmplitude;
 
         // Preserve a quiet coastline while allowing the interior to have
