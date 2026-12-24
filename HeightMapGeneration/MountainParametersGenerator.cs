@@ -229,9 +229,13 @@ public static class MountainParametersGenerator
 
             parameters.Validate();
 
-            // Intentionally disabled, matching the current source.
-            if (FootprintsOverlap(parameters, result))
+            // Compare the actual elliptical outer footprints.
+            // A small additional margin prevents them from touching or overlapping.
+            if (result.Any(existing =>
+                FootprintsOverlap(existing, parameters)))
+            {
                 continue;
+            }
 
             result.Add(parameters);
         }
@@ -253,7 +257,7 @@ public static class MountainParametersGenerator
 
         float alongRatio;
         float acrossRatio;
-        float footprintMultiplier;
+        float footprintScale;
 
         float peakMinimum;
         float peakMaximum;
@@ -279,11 +283,10 @@ public static class MountainParametersGenerator
             case MountainType.FaultBlock:
                 alongRatio = NextRange(random, 1.65f, 2.15f);
                 acrossRatio = NextRange(random, 0.65f, 0.90f);
-                footprintMultiplier = NextRange(random, 1.10f, 1.35f);
                 slopeFactor = NextRange(random, 0.75f, 1.05f);
 
-                peakMinimum = 0.045f;
-                peakMaximum = 0.105f;
+                peakMinimum = 0.200f;
+                peakMaximum = 0.650f;
                 summitSharpnessMinimum = 1.35f;
                 summitSharpnessMaximum = 2.10f;
                 summitFalloffMinimum = 0.35f;
@@ -294,56 +297,56 @@ public static class MountainParametersGenerator
                 irregularityMaximum = 0.24f;
                 coastAsymmetryMinimum = 0.35f;
                 coastAsymmetryMaximum = 0.55f;
+                footprintScale = 0.75f;
                 break;
 
             case MountainType.Stratovolcano:
                 alongRatio = NextRange(random, 1.05f, 1.40f);
                 acrossRatio = NextRange(random, 0.95f, 1.20f);
-                footprintMultiplier = NextRange(random, 1.05f, 1.30f);
-                slopeFactor = NextRange(random, 1.10f, 1.45f);
+                slopeFactor = NextRange(random, 1.25f, 1.55f);
 
-                peakMinimum = 0.060f;
-                peakMaximum = 0.140f;
+                peakMinimum = 0.300f;
+                peakMaximum = 0.750f;
                 summitSharpnessMinimum = 1.10f;
-                summitSharpnessMaximum = 1.50f;
-                summitFalloffMinimum = 0.20f;
-                summitFalloffMaximum = 0.40f;
+                summitSharpnessMaximum = 2.50f;
+                summitFalloffMinimum = 0.40f;
+                summitFalloffMaximum = 0.95f;
                 shoulderExponentMinimum = 1.05f;
                 shoulderExponentMaximum = 1.35f;
                 irregularityMinimum = 0.12f;
                 irregularityMaximum = 0.25f;
                 coastAsymmetryMinimum = 0.15f;
                 coastAsymmetryMaximum = 0.35f;
+                footprintScale = 0.75f;
                 break;
 
             case MountainType.CinderCone:
                 alongRatio = NextRange(random, 0.95f, 1.20f);
                 acrossRatio = NextRange(random, 0.95f, 1.20f);
-                footprintMultiplier = NextRange(random, 0.70f, 0.90f);
-                slopeFactor = NextRange(random, 1.35f, 1.75f);
+                slopeFactor = NextRange(random, 1.55f, 1.90f);
 
-                peakMinimum = 0.025f;
-                peakMaximum = 0.065f;
-                summitSharpnessMinimum = 1.10f;
-                summitSharpnessMaximum = 1.40f;
-                summitFalloffMinimum = 0.25f;
-                summitFalloffMaximum = 0.45f;
+                peakMinimum = 0.200f;
+                peakMaximum = 0.500f;
+                summitSharpnessMinimum = 1.40f;
+                summitSharpnessMaximum = 2.00f;
+                summitFalloffMinimum = 0.35f;
+                summitFalloffMaximum = 0.65f;
                 shoulderExponentMinimum = 1.05f;
                 shoulderExponentMaximum = 1.35f;
                 irregularityMinimum = 0.05f;
                 irregularityMaximum = 0.16f;
                 coastAsymmetryMinimum = 0.05f;
                 coastAsymmetryMaximum = 0.20f;
+                footprintScale = 0.75f;
                 break;
 
             case MountainType.ShieldVolcano:
                 alongRatio = NextRange(random, 1.15f, 1.65f);
                 acrossRatio = NextRange(random, 1.05f, 1.45f);
-                footprintMultiplier = NextRange(random, 1.50f, 1.90f);
                 slopeFactor = NextRange(random, 0.35f, 0.60f);
 
-                peakMinimum = 0.025f;
-                peakMaximum = 0.070f;
+                peakMinimum = 0.350f;
+                peakMaximum = 0.700f;
                 summitSharpnessMinimum = 1.0f;
                 summitSharpnessMaximum = 1.40f;
                 summitFalloffMinimum = 0.20f;
@@ -354,17 +357,17 @@ public static class MountainParametersGenerator
                 irregularityMaximum = 0.20f;
                 coastAsymmetryMinimum = 0.05f;
                 coastAsymmetryMaximum = 0.20f;
+                footprintScale = 0.75f;
                 break;
 
             case MountainType.Dome:
             default:
                 alongRatio = NextRange(random, 0.95f, 1.35f);
                 acrossRatio = NextRange(random, 0.85f, 1.20f);
-                footprintMultiplier = NextRange(random, 1.00f, 1.25f);
                 slopeFactor = NextRange(random, 0.75f, 1.10f);
 
-                peakMinimum = 0.035f;
-                peakMaximum = 0.105f;
+                peakMinimum = 0.250f;
+                peakMaximum = 0.500f;
                 summitSharpnessMinimum = 1.0f;
                 summitSharpnessMaximum = 1.40f;
                 summitFalloffMinimum = 0.25f;
@@ -375,6 +378,7 @@ public static class MountainParametersGenerator
                 irregularityMaximum = 0.22f;
                 coastAsymmetryMinimum = 0.10f;
                 coastAsymmetryMaximum = 0.30f;
+                footprintScale = 0.75f;
                 break;
         }
 
@@ -416,6 +420,10 @@ public static class MountainParametersGenerator
         // selected mountain's slope rather than making a smaller footprint
         // with the original height.
         float coreScale = desiredCoreRadius * fitScale;
+
+        // Modestly reduce the mountain's horizontal footprint.
+        coreScale *= footprintScale;
+
         float finalPeakUplift = requestedPeakUplift * fitScale;
 
         return new MountainParameters
@@ -476,11 +484,59 @@ public static class MountainParametersGenerator
     }
 
     private static bool FootprintsOverlap(
-        MountainParameters mountain,
-        IReadOnlyList<MountainParameters> existing)
+        MountainParameters a,
+        MountainParameters b)
     {
-        // Deliberately disabled in the current implementation.
-        return false;
+        float dx = b.Center.X - a.Center.X;
+        float dy = b.Center.Y - a.Center.Y;
+
+        float distanceSquared = dx * dx + dy * dy;
+
+        if (distanceSquared <= 0.0001f)
+            return true;
+
+        float distance = MathF.Sqrt(distanceSquared);
+
+        float radiusA = GetOuterRadiusToward(a, dx, dy);
+        float radiusB = GetOuterRadiusToward(b, -dx, -dy);
+
+        const float separationMargin = 0.125f;
+
+        return distance <
+            (radiusA + radiusB) * separationMargin;
+    }
+
+    private static float GetOuterRadiusToward(
+    MountainParameters mountain,
+    float directionX,
+    float directionY)
+    {
+        float distance = MathF.Sqrt(
+            directionX * directionX +
+            directionY * directionY);
+
+        float ux = directionX / distance;
+        float uy = directionY / distance;
+
+        float cos = MathF.Cos(mountain.RidgeDirectionRadians);
+        float sin = MathF.Sin(mountain.RidgeDirectionRadians);
+
+        float localX = ux * cos + uy * sin;
+        float localY = -ux * sin + uy * cos;
+
+        float along = mountain.CoreRadiusAlongRidge;
+        float across = mountain.CoreRadiusAcrossRidge;
+
+        float denominator =
+            (localX * localX) / (along * along) +
+            (localY * localY) / (across * across);
+
+        if (denominator <= 0f)
+            return 0f;
+
+        float ellipseRadius = 1f / MathF.Sqrt(denominator);
+
+        return ellipseRadius;
     }
 
     private static float EstimateInlandDirection(
